@@ -1,13 +1,13 @@
-# Blurred Face Mask CNN
+# Face Mask CNN With Blur Training
 
-This project trains a CNN on blurred images to classify faces as `with_mask` or `without_mask`.
+This project trains a CNN to classify faces as `with_mask` or `without_mask`. It can train on clean images, Gaussian blur images, motion blur images, or a merged dataset containing both clean and blurred images.
 
-## Dataset layout
+## Dataset Layout
 
 The training script expects this folder structure:
 
 ```text
-blur_dataset/
+merged_dataset/
   train/
     with_mask/
     without_mask/
@@ -20,8 +20,8 @@ blur_dataset/
 
 Install Python 3.10 or newer, then install dependencies:
 
-```bash
-pip install -r requirements.txt
+```powershell
+python -m pip install -r requirements.txt
 ```
 
 ## Create Blur Dataset
@@ -56,11 +56,11 @@ You can control the blur and noise strength:
 python create_blur_dataset.py --min-radius 2 --max-radius 5 --noise-std 15 --overwrite
 ```
 
-## Merge Clean And Blur Datasets
+## Merge Datasets
 
 Merge `data` and `blur_dataset` into one training dataset:
 
-```bash
+```powershell
 python merge_datasets.py --overwrite
 ```
 
@@ -78,7 +78,9 @@ merged_dataset/
 
 ## Train
 
-```bash
+Train the model on `merged_dataset`:
+
+```powershell
 python app.py train
 ```
 
@@ -114,28 +116,46 @@ The class order is saved to:
 models/labels.json
 ```
 
-Epoch metrics are saved during training to:
+Training uses class weights by default so the larger class does not dominate learning. This is useful when one class has many more images than the other.
+
+You can change training settings like this:
+
+```powershell
+python app.py train --epochs 25 --batch-size 32 --image-size 128
+```
+
+## Save Training Logs
+
+Epoch metrics are saved automatically during training:
 
 ```text
 models/logs/training_metrics.csv
 models/logs/training_history.json
 ```
 
-To save the full terminal output too, run training through PowerShell `Tee-Object`:
+To save the full terminal output too, first create the logs folder:
 
 ```powershell
-python app.py train 2>&1 | Tee-Object -FilePath models/logs/training_terminal.txt
+New-Item -ItemType Directory -Force models/logs
 ```
 
-To append a new training run to the same CSV log:
+Then train with `Tee-Object`:
 
-```bash
+```powershell
+python app.py train 2>&1 | Tee-Object -FilePath "models/logs/training_terminal_$(Get-Date -Format yyyyMMdd_HHmmss).txt"
+```
+
+This saves everything printed in the terminal, including epoch progress, accuracy, validation accuracy, loss, checkpoint messages, and errors.
+
+To append a new training run to the same CSV metrics file:
+
+```powershell
 python app.py train --append-log
 ```
 
 To view TensorBoard charts:
 
-```bash
+```powershell
 python -m pip install tensorboard
 python app.py train --tensorboard
 tensorboard --logdir models/logs/tensorboard
@@ -143,23 +163,15 @@ tensorboard --logdir models/logs/tensorboard
 
 ## Predict
 
-```bash
+```powershell
 python app.py predict path/to/blurred_face.jpg
 ```
-
-You can change training settings like this:
-
-```bash
-python app.py train --epochs 25 --batch-size 32 --image-size 128
-```
-
-Training uses class weights by default so the larger class does not dominate learning. This is useful because `blur_dataset/train` can have many more `with_mask` images than `without_mask` images.
 
 ## Live Camera Enhancement
 
 Use the trained blur model on your webcam:
 
-```bash
+```powershell
 python app.py live
 ```
 
@@ -169,9 +181,11 @@ For better accuracy, live mode also detects the largest face and sends that face
 
 Useful options:
 
-```bash
+```powershell
 python app.py live --camera 1
 python app.py live --no-enhance
 python app.py live --no-face-detect
 python app.py live --prediction-interval 1
 ```
+
+Press `q` in the camera window to stop live mode. If the terminal is stuck, press `Ctrl + C`.
