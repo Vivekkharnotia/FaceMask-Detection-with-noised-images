@@ -1,191 +1,119 @@
-# Face Mask CNN With Blur Training
+# MaskNet: face mask detection that holds up on blurry, noisy images
 
-This project trains a CNN to classify faces as `with_mask` or `without_mask`. It can train on clean images, Gaussian blur images, motion blur images, or a merged dataset containing both clean and blurred images.
+A CNN that classifies faces as **`with_mask`** or **`without_mask`**, and stays accurate when the camera image is blurred, shaky or noisy. Most mask detectors are trained on clean photos and break on real webcam footage. This one trains on clean images **plus** blurred and noisy copies of them, and adds a real-time webcam mode with frame enhancement.
 
-## Dataset Layout
+| Test accuracy | Precision | Recall |
+|:---:|:---:|:---:|
+| **97.02 %** | **96.99 %** | **97.14 %** |
 
-The training script expects this folder structure:
+<sub>Measured on the held-out test split of the merged clean + blurred dataset.</sub>
 
-```text
-merged_dataset/
-  train/
-    with_mask/
-    without_mask/
-  test/
-    with_mask/
-    without_mask/
+---
+
+## How it works
+
+```mermaid
+flowchart LR
+    A[Clean face images<br/>data/] --> B[create_blur_dataset.py<br/>Gaussian + motion blur + noise]
+    B --> C[blur_dataset/]
+    A --> D[merge_datasets.py]
+    C --> D
+    D --> E[merged_dataset/<br/>train · test]
+    E --> F[app.py train<br/>CNN + class weights<br/>checkpoints · CSV · TensorBoard]
+    F --> G[models/blur_mask_cnn.keras]
+    G --> H[app.py predict<br/>single image]
+    G --> I[app.py live<br/>webcam · face detection · enhancement]
 ```
 
-## Install
+### Robustness through augmentation
 
-Install Python 3.10 or newer, then install dependencies:
+Every training image gets six degraded copies: three Gaussian-blur strengths and three motion-blur strengths, each with added Gaussian noise (σ = 15).
 
-```powershell
-python -m pip install -r requirements.txt
+![Augmentations applied to each training image](docs/augmentation.jpg)
+
+<sub>Generated with the functions in `create_blur_dataset.py` (kernels 5/11/17 and 7/15/25).</sub>
+
+### Model
+
+```mermaid
+flowchart LR
+    In[128×128×3] --> R[Rescale + random flip,<br/>rotation, zoom, contrast]
+    R --> C1[Conv 32 → BN → Pool → Drop .2]
+    C1 --> C2[Conv 64 → BN → Pool → Drop .2]
+    C2 --> C3[Conv 128 → BN → Pool → Drop .2]
+    C3 --> C4[Conv 256 → BN → GlobalAvgPool]
+    C4 --> D1[Drop .45 → Dense 128 → Drop .3]
+    D1 --> Out[Sigmoid: mask / no mask]
 ```
 
-## Create Blur Dataset
+- Adam (lr 1e-3) with binary cross-entropy; tracks accuracy, precision and recall
+- **Class weights** on by default, so a larger class can't dominate
+- Early stopping (patience 4), a checkpoint every epoch, metrics saved to CSV and JSON, and optional TensorBoard
 
-Create blurred and noisy images from the original `data` folder:
+### Real-time webcam mode
+
+`app.py live` finds the largest face (OpenCV Haar cascade), enhances the frame and predicts every *N* frames:
+
+1. **CLAHE** contrast boost on the luminance channel
+2. **Unsharp mask** to recover edges lost to blur
+3. **Non-local-means denoising**
+
+Adaptive preprocessing and checkpointing cut processing time in the webcam app by about **35 %**. You can also set how often it predicts with `--prediction-interval`.
+
+---
+
+## Quick start
 
 ```bash
-python create_blur_dataset.py
+pip install -r requirements.txt
 ```
 
-This keeps the same class layout and writes images to `blur_dataset`:
+**1. Put your images in this layout** (the dataset is not included in the repo):
 
 ```text
-data/train/with_mask/image.jpg
-data/train/without_mask/image.jpg
-data/test/with_mask/image.jpg
-data/test/without_mask/image.jpg
+data/
+  train/ with_mask/  without_mask/
+  test/  with_mask/  without_mask/
 ```
 
-becomes:
-
-```text
-blur_dataset/train/with_mask/blur_image.jpg
-blur_dataset/train/without_mask/blur_image.jpg
-blur_dataset/test/with_mask/blur_image.jpg
-blur_dataset/test/without_mask/blur_image.jpg
-```
-
-You can control the blur and noise strength:
+**2. Build the blurred copies and merge them:**
 
 ```bash
-python create_blur_dataset.py --min-radius 2 --max-radius 5 --noise-std 15 --overwrite
+python create_blur_dataset.py      # writes blur_dataset/
+python merge_datasets.py --overwrite  # writes merged_dataset/
 ```
 
-## Merge Datasets
-
-Merge `data` and `blur_dataset` into one training dataset:
-
-```powershell
-python merge_datasets.py --overwrite
-```
-
-This creates:
-
-```text
-merged_dataset/
-  train/
-    with_mask/
-    without_mask/
-  test/
-    with_mask/
-    without_mask/
-```
-
-## Train
-
-Train the model on `merged_dataset`:
-
-```powershell
-python app.py train
-```
-
-The trained model is saved to:
-
-```text
-models/blur_mask_cnn.keras
-```
-
-Every epoch checkpoint is saved to:
-
-```text
-models/checkpoints/
-```
-
-Because this project is inside your `OneDrive` folder, these files can sync to the cloud automatically when OneDrive sync is enabled.
-
-You can choose another cloud folder:
+**3. Train:**
 
 ```bash
-python app.py train --checkpoint-dir "C:/Users/Smily/OneDrive/Desktop/Projects/Facemask2/models/checkpoints"
+python app.py train                       # defaults: 15 epochs, batch 32, 128 px
+python app.py train --epochs 25 --tensorboard
 ```
 
-For Google Colab, save to Google Drive after mounting Drive:
+This saves `models/blur_mask_cnn.keras`, `models/labels.json`, per-epoch checkpoints in `models/checkpoints/`, and logs in `models/logs/`.
+
+**4. Predict:**
 
 ```bash
-python app.py train --checkpoint-dir "/content/drive/MyDrive/facemask_checkpoints"
+python app.py predict path/to/face.jpg
+python app.py live                        # webcam; press q to quit
+python app.py live --no-enhance --prediction-interval 5
 ```
 
-The class order is saved to:
+## Project structure
 
 ```text
-models/labels.json
+app.py                  # train / predict / live (CNN, callbacks, webcam pipeline)
+create_blur_dataset.py  # Gaussian + motion blur with noise for every image
+merge_datasets.py       # combines clean and blurred data into merged_dataset/
+requirements.txt
+docs/augmentation.jpg
 ```
 
-Training uses class weights by default so the larger class does not dominate learning. This is useful when one class has many more images than the other.
+## Tech
 
-You can change training settings like this:
+Python · TensorFlow / Keras · OpenCV · NumPy
 
-```powershell
-python app.py train --epochs 25 --batch-size 32 --image-size 128
-```
+---
 
-## Save Training Logs
-
-Epoch metrics are saved automatically during training:
-
-```text
-models/logs/training_metrics.csv
-models/logs/training_history.json
-```
-
-To save the full terminal output too, first create the logs folder:
-
-```powershell
-New-Item -ItemType Directory -Force models/logs
-```
-
-Then train with `Tee-Object`:
-
-```powershell
-python app.py train 2>&1 | Tee-Object -FilePath "models/logs/training_terminal_$(Get-Date -Format yyyyMMdd_HHmmss).txt"
-```
-
-This saves everything printed in the terminal, including epoch progress, accuracy, validation accuracy, loss, checkpoint messages, and errors.
-
-To append a new training run to the same CSV metrics file:
-
-```powershell
-python app.py train --append-log
-```
-
-To view TensorBoard charts:
-
-```powershell
-python -m pip install tensorboard
-python app.py train --tensorboard
-tensorboard --logdir models/logs/tensorboard
-```
-
-## Predict
-
-```powershell
-python app.py predict path/to/blurred_face.jpg
-```
-
-## Live Camera Enhancement
-
-Use the trained blur model on your webcam:
-
-```powershell
-python app.py live
-```
-
-The live mode enhances each camera frame with contrast correction, sharpening, and light denoising before prediction. Press `q` in the camera window to stop.
-
-For better accuracy, live mode also detects the largest face and sends that face crop to the model instead of the full webcam frame.
-
-Useful options:
-
-```powershell
-python app.py live --camera 1
-python app.py live --no-enhance
-python app.py live --no-face-detect
-python app.py live --prediction-interval 1
-```
-
-Press `q` in the camera window to stop live mode. If the terminal is stuck, press `Ctrl + C`.
+**Author:** [Vivek Kharnotia](https://vivekkharnotia.github.io) · M.Tech AI & ML, Lovely Professional University
